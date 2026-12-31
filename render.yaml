@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: bunker-game
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: npm test
+    startCommand: npm start
+    healthCheckPath: /
