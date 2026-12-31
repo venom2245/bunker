@@ -10,3 +10,7 @@
 - [Hazard, UNDRR](https://www.undrr.org/terminology/hazard) — виды природных, биологических, экологических и технологических опасностей, использованные как основа вымышленных сценариев катастроф.
 
 Сценарии катастроф, численные сроки изоляции, особенности убежищ, багаж и биографические факты придуманы для игры. Игровые карточки здоровья и страхов представляют характеристики вымышленных персонажей и не являются медицинской оценкой.
+# Система характеристик
+
+- [Характеристики персонажа — Bunker Online](https://bunker-online.com/ru/wiki/specifications) — ориентир по составу полей игрока, разделению предметов, уровням опыта и профессиональным возможностям.
+- [MedlinePlus — Influenza](https://medlineplus.gov/flu.html), [Gastroenteritis](https://medlineplus.gov/gastroenteritis.html), [Hepatitis B](https://medlineplus.gov/ency/article/000279.htm), [CDC — HIV stigma scenarios](https://www.cdc.gov/stophivtogether/hiv-stigma/stigma-scenarios.html) — общие сведения для новых карточек состояния здоровья.

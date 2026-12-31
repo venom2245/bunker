@@ -5,8 +5,9 @@ const { randomUUID, randomInt, randomBytes } = require('node:crypto');
 const { fields } = require('./content');
 const { scenarios, shelterFeatures } = require('./scenarios');
 const { abilities } = require('./abilities');
-const { cardDetails, jobDetail, healthDetail, keepJobDetail } = require('./card-details');
+const { cardDetails, jobDetail, healthDetail, keepJobDetail, hobbyDetail, keepHobbyDetail, ageDetail, bodyDetail, traitDetail, fearDetail, bagDetail, factDetail, healthSeverities, professionLevels, hobbyLevels } = require('./card-details');
 const { dealBalancedCharacters } = require('./balance');
+const { professionSkill } = require('./profession-skills');
 
 const rooms = new Map();
 const pick = (values) => values[randomInt(values.length)];
@@ -21,11 +22,11 @@ const dealAbilities = () => {
 };
 const newCharacter = (balanced = null, occupiedJobs = new Set()) => {
   const cards = balanced?.cards || randomCards(occupiedJobs);
-  return { alive: true, cards, details: balanced?.details || cardDetails(cards), initialBalance: balanced ? { tier: balanced.tier, scores: balanced.scores } : null, revealed: [], abilities: dealAbilities() };
+  return { alive: true, cards, details: balanced?.details || cardDetails(cards), initialBalance: balanced ? { tier: balanced.tier, scores: balanced.scores } : null, revealed: [], abilities: dealAbilities(), professionUsed: false };
 };
 const normalizeName = name => name.normalize('NFKC').trim().toLocaleLowerCase('ru');
 const makePlayer = (name, bot = false, players = []) => ({ id: randomUUID(), token: randomUUID(), recoveryCode: bot ? null : randomBytes(10).toString('hex').toUpperCase(), name, bot, ...newCharacter(null, occupiedProfessions(players)) });
-const fieldNames = { job: 'профессия', age: 'возраст', health: 'здоровье', fear: 'фобия', hobby: 'хобби', bag: 'багаж', fact: 'особый факт' };
+const fieldNames = { job: 'профессия', age: 'пол и возраст', body: 'телосложение', trait: 'черта характера', health: 'здоровье', fear: 'фобия', hobby: 'хобби', inventory: 'крупный инвентарь', bag: 'рюкзак', fact: 'дополнительное сведение' };
 const newShelter = () => ({ area: `${randomInt(70, 181)} м²`, supplies: pick(shelterFeatures.supplies), equipment: pick(shelterFeatures.equipment), limitation: pick(shelterFeatures.limitations) });
 const otherValue = (values, current) => pick(values.filter(value => value !== current));
 
@@ -46,31 +47,49 @@ function changeScenario(room) {
   log(room, 'Получены новые сведения о катастрофе.');
 }
 
+function applyPassiveProfession(room, player) {
+  const skill = professionSkill(player.cards.job, player.details.job);
+  if (!player.revealed.includes('job') || player.professionUsed || skill?.type !== 'passive') return;
+  player.details.bag.items.push(skill.item);
+  player.professionUsed = true;
+  log(room, `${player.name} получил профессиональный бонус: ${skill.item}.`);
+}
+
+function refreshAgeExperience(player) {
+  player.details.job = keepJobDetail(player.details.job, player.cards.age);
+  player.details.hobby = keepHobbyDetail(player.details.hobby, player.cards.age);
+}
+
 function reroll(room, player, key) {
   if (!Object.hasOwn(fields, key)) fail('Неизвестная характеристика.');
   if (key === 'job') {
     const occupied = occupiedProfessions(room.players);
     player.cards.job = pick(fields.job.filter(value => !occupied.has(value)));
   } else player.cards[key] = otherValue(fields[key], player.cards[key]);
-  if (key === 'job') player.details.job = jobDetail(player.cards.age);
-  if (key === 'health') player.details.health = healthDetail(player.cards.health);
-  if (key === 'age') player.details.job = keepJobDetail(player.details.job, player.cards.age);
+  const generators = { job: () => jobDetail(player.cards.age), age: () => ageDetail(player.cards.age), health: () => healthDetail(player.cards.health), body: () => bodyDetail(player.cards.body), trait: () => traitDetail(player.cards.trait), hobby: () => hobbyDetail(player.cards.age), fear: () => fearDetail(player.cards.fear), bag: () => bagDetail(player.cards.bag), fact: () => factDetail(player.cards.fact, room.players, player.id) };
+  if (generators[key]) player.details[key] = generators[key]();
+  if (key === 'age') refreshAgeExperience(player);
+  if (key === 'job' || key === 'age') applyPassiveProfession(room, player);
 }
 
-function swap(first, second, key) {
+function swap(room, first, second, key) {
   if (first.id === second.id || !Object.hasOwn(fields, key)) fail('Выберите двух разных участников и характеристику.');
   [first.cards[key], second.cards[key]] = [second.cards[key], first.cards[key]];
-  if (key === 'health' || key === 'job') [first.details[key], second.details[key]] = [second.details[key], first.details[key]];
-  if (key === 'age' || key === 'job') {
-    first.details.job = keepJobDetail(first.details.job, first.cards.age);
-    second.details.job = keepJobDetail(second.details.job, second.cards.age);
+  if (Object.hasOwn(first.details, key) || Object.hasOwn(second.details, key)) [first.details[key], second.details[key]] = [second.details[key], first.details[key]];
+  if (['age', 'job', 'hobby'].includes(key)) {
+    refreshAgeExperience(first);
+    refreshAgeExperience(second);
+    applyPassiveProfession(room, first);
+    applyPassiveProfession(room, second);
   }
+  if (key === 'fact') for (const player of [first, second]) if (!player.details.fact || player.details.fact.targetId === player.id) player.details.fact = factDetail(player.cards.fact, room.players, player.id);
 }
 
 function disclose(room, player) {
   const key = Object.keys(fields).find(key => !player.revealed.includes(key));
   if (!key) fail('Все характеристики уже раскрыты.');
   player.revealed.push(pick(Object.keys(fields).filter(key => !player.revealed.includes(key))));
+  applyPassiveProfession(room, player);
   checkReveal(room);
 }
 
@@ -95,7 +114,7 @@ function playAbility(room, player, body) {
   if (card.target === 'other' && target.id === player.id) fail('Выберите другого участника.');
   switch (card.action) {
     case 'reroll': reroll(room, target, card.key); break;
-    case 'swap': swap(player, target, card.key); break;
+    case 'swap': swap(room, player, target, card.key); break;
     case 'all': living(room).forEach(p => reroll(room, p, card.key)); break;
     case 'scenario': changeScenario(room); break;
     case 'shelter': room.shelter = newShelter(); break;
@@ -109,10 +128,32 @@ function playAbility(room, player, body) {
   bots(room);
 }
 
+function playProfession(room, player, body) {
+  const skill = professionSkill(player.cards.job, player.details.job);
+  if (!player.alive || !player.revealed.includes('job') || player.professionUsed || skill?.type !== 'active' || !['reveal', 'discussion', 'result'].includes(room.phase)) fail('Профессиональная возможность сейчас недоступна.');
+  const target = skill.target === 'player' ? getPlayer(room, body.target) : null;
+  switch (skill.effect) {
+    case 'health': {
+      const current = healthSeverities.findIndex(level => level.code === target.details.health.code);
+      const next = current > 0 ? healthDetail(target.cards.health, healthSeverities[current - 1].code) : null;
+      if (!next) fail('Эту степень тяжести сейчас нельзя уменьшить.');
+      target.details.health = next; break;
+    }
+    case 'food': room.shelter.supplies += '; дополнительный ящик сухих пайков'; break;
+    case 'equipment': room.shelter.equipment += '; ремонтные инструменты и запасные детали'; break;
+    case 'disclose': disclose(room, target); break;
+    case 'shield': if (room.shield) fail('Защита уже действует.'); room.shield = target.id; break;
+  }
+  player.professionUsed = true;
+  log(room, `${player.name} использует профессиональную возможность «${skill.title}»${target ? ` для ${target.name}` : ''}.`);
+  bots(room);
+}
+
 function reveal(room, player, key) {
   if (!player.alive || room.phase !== 'reveal' || !Object.hasOwn(fields, key) || player.revealed.includes(key) || room.revealedThisRound.includes(player.id)) fail('Эту карту сейчас нельзя раскрыть.');
   if (room.round === 1 && key !== 'job' && !player.revealed.includes('job')) fail('Первой необходимо раскрыть профессию.');
   player.revealed.push(key);
+  applyPassiveProfession(room, player);
   room.revealedThisRound.push(player.id);
   log(room, `${player.name} раскрывает характеристику.`);
   checkReveal(room);
@@ -168,6 +209,7 @@ function startMatch(room, capacity) {
   room.log = [];
   const deal = dealBalancedCharacters(room.scenario, room.players.length);
   room.players.forEach((p, index) => Object.assign(p, newCharacter(deal[index])));
+  room.players.forEach(p => { p.details.fact = factDetail(p.cards.fact, room.players, p.id); });
   log(room, 'Сигнал тревоги. Отбор начался.');
   nextRound(room);
 }
@@ -178,8 +220,10 @@ function view(room, player) {
   return { code: room.code, host: room.host, you: player.id, recoveryCode: player.recoveryCode, phase: room.phase, round: room.round, capacity: room.capacity, scenario, shelter: room.shelter, log: room.log, messages: room.messages, revealedThisRound: room.revealedThisRound, lastResult: completed ? room.lastResult : null, voted: Object.keys(room.votes), myVote: room.votes[player.id] || null, timerEndsAt: room.timerEndsAt, shield: room.shield, skipped: room.skipped,
     players: room.players.map(p => {
       const visible = p.id === player.id || room.phase === 'finished';
+      const skill = (visible || p.revealed.includes('job')) ? professionSkill(p.cards.job, p.details.job) : null;
       return { id: p.id, name: p.name, bot: p.bot, alive: p.alive, revealed: p.revealed, cards: visible ? p.cards : Object.fromEntries(p.revealed.map(key => [key, p.cards[key]])),
         details: Object.fromEntries(Object.entries(p.details).filter(([key]) => visible || p.revealed.includes(key))),
+        professionSkill: skill ? { ...skill, used: p.professionUsed } : null,
         abilities: p.abilities.filter(card => p.id === player.id || card.used || room.phase === 'finished').map(card => ({ ...abilities.find(item => item.id === card.id), used: card.used })) };
     }) };
 }
@@ -258,6 +302,7 @@ function act(body) {
     case 'next':
       host(); if (room.phase !== 'result') fail('Дождитесь завершения голосования.'); nextRound(room); break;
     case 'ability': playAbility(room, player, body); break;
+    case 'professionAbility': playProfession(room, player, body); break;
     case 'hostTimer': {
       host(); if (['lobby', 'finished'].includes(room.phase)) fail('Таймер доступен во время партии.');
       const seconds = Number(body.seconds);
@@ -273,7 +318,15 @@ function act(body) {
     case 'hostJobLevel': {
       manage(); const target = getPlayer(room, body.target); const detail = jobDetail(target.cards.age, body.level);
       if (!body.level || !detail) fail('Этот уровень недоступен для выбранного персонажа.');
-      target.details.job = detail; log(room, `Ведущий изменил профессиональный опыт игрока ${target.name}.`); break;
+      target.details.job = detail; applyPassiveProfession(room, target); log(room, `Ведущий изменил профессиональный опыт игрока ${target.name}.`); break;
+    }
+    case 'hostHobbyLevel': {
+      manage(); const target = getPlayer(room, body.target); const detail = hobbyDetail(target.cards.age, body.level);
+      if (!body.level || !detail) fail('Этот уровень увлечения недоступен.');
+      target.details.hobby = detail; log(room, `Ведущий изменил опыт увлечения игрока ${target.name}.`); break;
+    }
+    case 'hostGender': {
+      manage(); const target = getPlayer(room, body.target); target.details.age.gender = target.details.age.gender === 'Мужской' ? 'Женский' : 'Мужской'; log(room, `Ведущий изменил пол персонажа игрока ${target.name}.`); break;
     }
     case 'hostHealthSeverity': {
       manage(); const target = getPlayer(room, body.target); const detail = healthDetail(target.cards.health, body.severity);
@@ -281,7 +334,7 @@ function act(body) {
       target.details.health = detail; log(room, `Ведущий изменил степень тяжести состояния игрока ${target.name}.`); break;
     }
     case 'hostSwap': {
-      manage(); const first = getPlayer(room, body.target); const second = getPlayer(room, body.other); swap(first, second, body.key); log(room, `Ведущий обменял характеристики (${fieldNames[body.key]}) игроков ${first.name} и ${second.name}.`); break;
+      manage(); const first = getPlayer(room, body.target); const second = getPlayer(room, body.other); swap(room, first, second, body.key); log(room, `Ведущий обменял характеристики (${fieldNames[body.key]}) игроков ${first.name} и ${second.name}.`); break;
     }
     case 'hostDisclose': {
       manage(); const target = getPlayer(room, body.target); disclose(room, target); log(room, `Ведущий открыл характеристику игрока ${target.name}.`); break;
@@ -324,10 +377,14 @@ function act(body) {
   return { room: view(room, player) };
 }
 
-const staticFiles = { '/': ['index.html', 'text/html'], '/style.css': ['style.css', 'text/css'], '/app.js': ['app.js', 'text/javascript'], '/favicon.png': ['favicon.png', 'image/png'] };
+const staticFiles = { '/': ['index.html', 'text/html'], '/wiki': ['index.html', 'text/html'], '/style.css': ['style.css', 'text/css'], '/app.js': ['app.js', 'text/javascript'], '/character-content.js': ['character-content.js', 'text/javascript'], '/favicon.png': ['favicon.png', 'image/png'] };
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
+    if (req.method === 'GET' && url.pathname === '/api/catalog') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ fields, abilities, professionLevels, hobbyLevels })); return;
+    }
     if (req.method === 'POST' && url.pathname === '/api') {
       let raw = ''; for await (const chunk of req) { raw += chunk; if (raw.length > 10000) fail('Запрос слишком большой.', 413); }
       const result = act(JSON.parse(raw));

@@ -8,12 +8,14 @@ const { fields } = require('./content');
 const { scenarios, shelterFeatures } = require('./scenarios');
 const { extraScenarios } = require('./extra-scenarios');
 const { fantasticScenarios } = require('./fantastic-scenarios');
-const { professionLevels, healthSeverities, jobDetail, healthDetail, severityOptions } = require('./card-details');
+const { professionLevels, hobbyLevels, healthSeverities, jobDetail, hobbyDetail, bodyDetail, healthDetail, severityOptions } = require('./card-details');
+const { professionSkill } = require('./profession-skills');
 const { tiers, profileFor, scoreCard, drawTiers, generateCharacter, dealBalancedCharacters } = require('./balance');
 
 test('Контент содержит только непустые уникальные карточки и полные сценарии', () => {
-  for (const values of Object.values(fields)) {
-    assert.ok(values.length >= 60);
+  const minimum = { job: 281, age: 64, health: 122, fear: 80, hobby: 187, bag: 135, fact: 116, body: 7, trait: 60, inventory: 60 };
+  for (const [key, values] of Object.entries(fields)) {
+    assert.ok(values.length >= minimum[key]);
     assert.equal(new Set(values).size, values.length);
     assert.ok(values.every(value => typeof value === 'string' && value.trim()));
   }
@@ -43,11 +45,15 @@ test('Уровни удачности соблюдают границы поле
       const scores = Object.values(character.scores);
       const positive = scores.filter(score => score > 0).length;
       const weak = scores.filter(score => score < 0).length;
-      assert.equal(Object.keys(character.cards).length, 7);
+      assert.equal(Object.keys(character.cards).length, 10);
       assert.equal(character.scores.age, 0);
       assert.ok(positive >= tier.positive[0] && positive <= tier.positive[1], `${scenario.title} / ${tier.id} positive ${positive}`);
       assert.ok(weak >= tier.weak[0] && weak <= tier.weak[1], `${scenario.title} / ${tier.id} weak ${weak}`);
-      assert.ok(character.details.job.years <= parseInt(character.cards.age, 10) - 16);
+      assert.ok(character.details.job.months <= (parseInt(character.cards.age, 10) - 16) * 12);
+      assert.ok(character.details.hobby.months <= (parseInt(character.cards.age, 10) - 10) * 12);
+      assert.equal(character.details.bag.items[0], character.cards.bag);
+      assert.equal(new Set(character.details.bag.items).size, character.details.bag.items.length);
+      assert.equal(scoreCard('bag', character.cards.bag, character.details.bag, profile), character.scores.bag);
       for (const [key, value] of Object.entries(character.cards)) assert.ok(fields[key].includes(value));
     }
   }
@@ -125,9 +131,15 @@ test('Уровни профессий, стаж и степени тяжести
   for (const age of fields.age) {
     for (const level of professionLevels) {
       const detail = jobDetail(age, level.name);
-      if (!detail) { assert.ok(level.min > parseInt(age, 10) - 16); continue; }
-      assert.ok(detail.years >= level.min && detail.years <= level.max);
-      assert.ok(detail.years <= parseInt(age, 10) - 16);
+      if (!detail) { assert.ok(level.minMonths > (parseInt(age, 10) - 16) * 12); continue; }
+      assert.ok(detail.months >= level.minMonths && detail.months <= level.maxMonths);
+      assert.ok(detail.months <= (parseInt(age, 10) - 16) * 12);
+    }
+    for (const level of hobbyLevels) {
+      const detail = hobbyDetail(age, level.name);
+      if (!detail) continue;
+      assert.ok(detail.months >= level.minMonths && detail.months <= level.maxMonths);
+      assert.ok(detail.months <= (parseInt(age, 10) - 10) * 12);
     }
   }
   assert.equal(healthDetail('Здоров, хронических заболеваний нет').severity, null);
@@ -142,21 +154,67 @@ test('Уровни профессий, стаж и степени тяжести
   }
 });
 
+test('Дополнительные поля раскрываются вместе с пояснениями и профессиональные возможности зависят от опыта', () => {
+  assert.equal(professionSkill('Врач скорой помощи', jobDetail('30 лет', 'Стажёр')), null);
+  assert.equal(professionSkill('Врач скорой помощи', jobDetail('30 лет', 'Любитель')).type, 'active');
+  assert.equal(professionSkill('Таксист', jobDetail('30 лет', 'Любитель')).type, 'passive');
+  for (const value of fields.body) {
+    const detail = bodyDetail(value);
+    assert.ok(detail.height >= 150 && detail.height <= 195 && detail.weight > 0);
+    for (const key of ['strength', 'endurance', 'agility', 'supplies']) assert.ok(detail[key] >= 1 && detail[key] <= 5);
+  }
+  const created = act({ action: 'create', name: 'Ведущий' });
+  const joined = act({ action: 'join', code: created.room.code, name: 'Друг' });
+  const call = (p, action, extra = {}) => act({ code: created.room.code, token: p.token, action, ...extra }).room;
+  call(created, 'addBot');
+  const start = call(created, 'start', { capacity: 1 });
+  const me = start.players.find(p => p.id === start.you);
+  assert.ok(me.details.age.gender && me.details.age.familyChoice);
+  assert.ok(me.details.body.height);
+  assert.ok(me.details.trait.group);
+  assert.ok(me.details.hobby.months >= 1);
+  assert.equal(me.details.bag.items.length, 2);
+  const stranger = call(joined, 'state').players.find(p => p.id === created.room.you);
+  assert.deepEqual(stranger.details, {});
+  assert.equal(stranger.professionSkill, null);
+  const oldGender = me.details.age.gender;
+  const gender = call(created, 'hostGender', { target: created.room.you }).players.find(p => p.id === created.room.you).details.age.gender;
+  assert.notEqual(gender, oldGender);
+  assert.equal(call(created, 'hostHobbyLevel', { target: created.room.you, level: 'Новичок' }).players.find(p => p.id === created.room.you).details.hobby.level, 'Новичок');
+  const prepared = call(created, 'hostJobLevel', { target: created.room.you, level: 'Любитель' });
+  const before = prepared.players.find(p => p.id === created.room.you);
+  assert.ok(before.professionSkill);
+  assert.throws(() => call(created, 'professionAbility'), /недоступна/);
+  const revealed = call(created, 'reveal', { key: 'job' });
+  const after = revealed.players.find(p => p.id === created.room.you);
+  if (after.professionSkill.type === 'passive') {
+    assert.ok(after.professionSkill.used);
+    assert.ok(after.details.bag.items.includes(after.professionSkill.item));
+  } else {
+    assert.equal(after.professionSkill.used, false);
+    if (after.professionSkill.effect !== 'health') {
+      const used = call(created, 'professionAbility', { target: joined.room.you });
+      assert.equal(used.players.find(p => p.id === created.room.you).professionSkill.used, true);
+      assert.throws(() => call(created, 'professionAbility', { target: joined.room.you }), /недоступна/);
+    }
+  }
+});
+
 test('Стаж и степень тяжести скрыты вместе с основной карточкой', () => {
   const created = act({ action: 'create', name: 'Ведущий' });
   const joined = act({ action: 'join', code: created.room.code, name: 'Игрок' });
   const call = (p, action, extra = {}) => act({ code: created.room.code, token: p.token, action, ...extra }).room;
   call(created, 'addBot'); call(created, 'start', { capacity: 1 });
   const before = call(joined, 'state');
-  assert.ok(before.players.find(p => p.id === before.you).details.job.years >= 1);
+  assert.ok(before.players.find(p => p.id === before.you).details.job.months >= 1);
   assert.deepEqual(before.players.find(p => p.id === created.room.you).details, {});
   call(created, 'reveal', { key: 'job' });
   const after = call(joined, 'state').players.find(p => p.id === created.room.you);
-  assert.ok(after.details.job.years >= 1);
+  assert.ok(after.details.job.months >= 1);
   assert.equal(after.details.health, undefined);
   assert.throws(() => call(joined, 'hostJobLevel', { target: created.room.you, level: 'Дилетант' }), /ведущему/);
   const updated = call(created, 'hostJobLevel', { target: created.room.you, level: 'Дилетант' });
-  assert.equal(updated.players.find(p => p.id === updated.you).details.job.years, 1);
+  assert.ok(updated.players.find(p => p.id === updated.you).details.job.months <= 2);
 });
 
 test('Для каждой игровой характеристики есть пояснение', () => {
@@ -168,6 +226,7 @@ test('Для каждой игровой характеристики есть �
     URLSearchParams,
     setInterval() {}
   });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, 'character-content.js'), 'utf8'), browser);
   vm.runInContext(fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8'), browser);
   const describe = vm.runInContext('describeCard', browser);
   for (const [category, values] of Object.entries(fields)) {
@@ -205,7 +264,7 @@ test('Партия с тремя реальными игроками: прива
   assert.equal(finished.phase, 'finished');
   assert.equal(finished.players.filter(p => p.alive).length, 2);
   assert.equal(finished.players.find(p => p.id === third.room.you).alive, false);
-  assert.equal(Object.keys(finished.players[0].cards).length, 7);
+  assert.equal(Object.keys(finished.players[0].cards).length, 10);
 });
 
 test('Боты участвуют в раскрытии и голосовании', () => {

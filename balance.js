@@ -1,6 +1,7 @@
 const { randomInt } = require('node:crypto');
 const { fields } = require('./content');
-const { jobDetail, healthDetail, severityOptions } = require('./card-details');
+const { jobDetail, hobbyDetail, healthDetail, severityOptions, ageDetail, bodyDetail, traitDetail, fearDetail, bagDetail } = require('./card-details');
+const { traits } = require('./character-content');
 
 // Эти веса описывают игровые условия, а не объективную ценность людей.
 const tiers = [
@@ -109,7 +110,7 @@ const profiles = {
   'Точка невозврата': ['communication engineering food', 'uncertainty enclosed dark']
 };
 
-const scoredKeys = ['job', 'health', 'fear', 'hobby', 'bag', 'fact'];
+const scoredKeys = ['body', 'trait', 'job', 'health', 'fear', 'hobby', 'inventory', 'bag', 'fact'];
 const pick = array => array[randomInt(array.length)];
 const random = () => randomInt(1_000_000) / 1_000_000;
 const clamp = value => Math.max(-2, Math.min(2, value));
@@ -126,6 +127,21 @@ function matches(patterns, value, keys) {
 
 function scoreCard(key, value, detail, profile) {
   if (key === 'age') return 0;
+  if (key === 'body') {
+    if (profile.domains.includes('food') && detail.supplies >= 4) return -1;
+    if (profile.domains.some(domain => ['defense', 'mobility', 'shelter'].includes(domain))) {
+      const sum = detail.strength + detail.endurance + detail.agility;
+      return sum >= 11 ? 2 : sum <= 7 ? -1 : 0;
+    }
+    return detail.supplies <= 2 && profile.domains.includes('food') ? 1 : detail.endurance >= 4 ? 1 : detail.endurance <= 2 ? -1 : 0;
+  }
+  if (key === 'trait') {
+    const trait = traits.find(item => item.name === value);
+    const tags = [...profile.domains, ...profile.fears];
+    const positive = trait.useful.some(domain => tags.includes(domain));
+    const weak = trait.difficult.some(domain => tags.includes(domain));
+    return positive === weak ? 0 : positive ? 2 : -1;
+  }
   if (key === 'health') {
     if (/^(Здоров|Хорошая физическая форма|Нет известных)/iu.test(value)) return 1;
     const severity = { none: 0, mild: 0, moderate: -1, severe: -2, critical: -2 }[detail.code];
@@ -138,14 +154,16 @@ function scoreCard(key, value, detail, profile) {
   }
   if (key === 'fear') {
     if (value === 'Нет выраженных фобий') return 1;
-    return matches(fearPatterns, value, [...profile.fears, 'enclosed']) ? -2 : 0;
+    return matches(fearPatterns, value, [...profile.fears, 'enclosed']) ? detail?.code === 'moderate' ? -1 : -2 : 0;
   }
+  if (key === 'bag' && detail?.items) return Math.max(...detail.items.map(item => scoreCard('bag', item, null, profile)));
   const relevant = matches(domainPatterns, value, profile.domains);
   const general = matches(domainPatterns, value, Object.keys(domainPatterns));
   if (key === 'job') {
-    if (relevant) return detail.level === 'Дилетант' || (detail.level === 'Любитель' && detail.years === 1) ? 0 : detail.years >= 3 ? 2 : 1;
-    return general && detail.years >= 3 ? 0 : -1;
+    if (relevant) return ['Дилетант', 'Стажёр'].includes(detail.level) ? 0 : detail.years >= 2 ? 2 : 1;
+    return general && detail.years >= 2 ? 0 : -1;
   }
+  if (key === 'hobby' && relevant) return detail?.level === 'Новичок' ? 0 : (detail?.years || 0) >= 2 ? 2 : 1;
   if (key === 'fact' && /плохо|теряется|часто опаздывает|с трудом|трудно переносит|быстро уста[её]т|не любит неопредел[её]нность|нуждается в привычном/iu.test(value)) return -1;
   return relevant ? 2 : general ? 0 : -1;
 }
@@ -178,7 +196,8 @@ function buildPools(profile, age, occupiedJobs = new Set()) {
     for (const value of fields[key]) {
       if (key === 'job' && occupiedJobs.has(value)) continue;
       const options = key === 'health' ? severityOptions(value).map(level => healthDetail(value, level.code)) : [];
-      const candidates = key === 'health' ? (options.length ? options : [healthDetail(value)]) : [key === 'job' ? jobDetail(age) : null];
+      const detailsByKey = { job: () => jobDetail(age), hobby: () => hobbyDetail(age), body: () => bodyDetail(value), trait: () => traitDetail(value), fear: () => fearDetail(value) };
+      const candidates = key === 'health' ? (options.length ? options : [healthDetail(value)]) : [detailsByKey[key]?.() || null];
       for (const detail of candidates) {
         const score = scoreCard(key, value, detail, profile);
         buckets[band(score)].push({ value, detail, score });
@@ -223,7 +242,7 @@ function generateCharacter(scenario, tier, used = {}) {
     return types.reduce((weight, type, i) => weight * (['health', 'fear'].includes(scoredKeys[i]) && type === 'positive' ? 0.3 : 1), 1);
   });
   const cards = { age };
-  const details = {};
+  const details = { age: ageDetail(age) };
   const scores = { age: 0 };
   scoredKeys.forEach((key, index) => {
     const group = pools[key][selected[index]];
@@ -235,6 +254,12 @@ function generateCharacter(scenario, tier, used = {}) {
     });
     cards[key] = item.value;
     if (item.detail) details[key] = item.detail;
+    if (key === 'bag') {
+      const second = group.filter(candidate => candidate.value !== item.value);
+      const companion = second.length ? pick(second) : item;
+      details.bag = bagDetail(item.value, companion.value);
+      if (companion.value === item.value) details.bag.items = [item.value];
+    }
     scores[key] = item.score;
     (used[key] ||= new Set()).add(item.value);
   });
@@ -246,4 +271,5 @@ function dealBalancedCharacters(scenario, count) {
   return drawTiers(count).map(tier => generateCharacter(scenario, tier, used));
 }
 
-module.exports = { tiers, profileFor, scoreCard, drawTiers, generateCharacter, dealBalancedCharacters };
+const domainsFor = value => Object.keys(domainPatterns).filter(key => domainPatterns[key].test(value));
+module.exports = { tiers, profileFor, scoreCard, drawTiers, generateCharacter, dealBalancedCharacters, domainsFor };

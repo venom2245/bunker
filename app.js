@@ -1,5 +1,5 @@
 const app = document.querySelector('#app');
-const labels = { job: 'Профессия', age: 'Возраст', health: 'Здоровье', fear: 'Фобия', hobby: 'Хобби', bag: 'Багаж', fact: 'Особый факт' };
+const labels = { job: 'Профессия', age: 'Пол и возраст', body: 'Телосложение', trait: 'Черта характера', health: 'Здоровье', hobby: 'Хобби', fear: 'Фобия / страх', inventory: 'Крупный инвентарь', bag: 'Рюкзак', fact: 'Дополнительное сведение' };
 const explanations = {};
 function defineDetails(category, rows) {
   explanations[category] = Object.fromEntries(rows.trim().split('\n').flatMap(row => {
@@ -679,6 +679,11 @@ defineDetails('fear', `
 
 function describeCard(category, value) {
   if (!value) return '';
+  if (category === 'body') return characterContent.bodies[value]?.description || '';
+  if (category === 'trait') return characterContent.traits.find(item => item.name === value)?.description || '';
+  if (category === 'inventory') return characterContent.inventory.find(item => item.name === value)?.description || '';
+  if (category === 'health' && characterContent.extraHealth[value]) return characterContent.extraHealth[value];
+  if (category === 'fact' && characterContent.relations[value]) return characterContent.relations[value];
   if (category === 'age') return `Возраст персонажа — ${value}. Он может быть важен при обсуждении жизненного опыта и будущих планов.`;
   if (category === 'fear') {
     if (explanations.fear[value]) return explanations.fear[value];
@@ -796,11 +801,35 @@ function formatYears(years) {
   return `${years} ${years % 100 >= 11 && years % 100 <= 14 ? 'лет' : last === 1 ? 'год' : last >= 2 && last <= 4 ? 'года' : 'лет'}`;
 }
 
+function formatExperience(months) {
+  const years = Math.floor(months / 12);
+  const remainder = months % 12;
+  return [years ? formatYears(years) : '', remainder ? `${remainder} мес.` : ''].filter(Boolean).join(' ') || 'Менее месяца';
+}
+
+function cardValue(player, key) {
+  if (key === 'age' && player.details?.age) return `${player.details.age.gender} · ${player.cards.age}`;
+  return player.cards[key];
+}
+
+function metaRow(label, value) { return `<div class="row"><span class="meta-label">${label}</span><strong>${esc(value)}</strong></div>`; }
+
+function characteristicLink(key) {
+  return `<a class="characteristic-link" href="/wiki?type=${encodeURIComponent(key)}" target="_blank" rel="noopener">${labels[key]}</a>`;
+}
+
 function cardMetadata(player, key) {
   const detail = player.details?.[key];
   if (!detail) return '';
-  if (key === 'job') return `<div class="card-meta"><div class="row"><span class="meta-label">Уровень подготовки</span><strong>${esc(detail.level)}</strong></div><div class="row"><span class="meta-label">Стаж</span><strong>${formatYears(detail.years)}</strong></div><p>${esc(detail.description)}</p></div>`;
-  if (key === 'health') return `<div class="card-meta health-${esc(detail.code)}"><div class="row"><span class="meta-label">Степень тяжести</span><strong>${esc(detail.severity || 'Не применяется')}</strong></div><p>${esc(detail.description)}</p></div>`;
+  if (key === 'job') return `<div class="card-meta">${metaRow('Уровень подготовки', detail.level)}${metaRow('Стаж', formatExperience(detail.months ?? detail.years * 12))}<p>${esc(detail.description)}</p>${player.professionSkill ? `<p class="profession-note"><strong>${esc(player.professionSkill.title)}</strong> · ${player.professionSkill.type === 'active' ? 'Активная' : 'Пассивная'} возможность${player.professionSkill.used ? ' · использована' : ''}</p>` : '<p>Профессиональной возможности нет.</p>'}</div>`;
+  if (key === 'health') return `<div class="card-meta health-${esc(detail.code)}">${metaRow('Категория', detail.category || 'Состояние здоровья')}${metaRow('Степень тяжести', detail.severity || 'Не применяется')}<p>${esc(detail.description)}</p></div>`;
+  if (key === 'age') return `<div class="card-meta">${metaRow('Возрастная группа', detail.group)}${metaRow('Семейные планы', detail.familyChoice)}</div>`;
+  if (key === 'body') return `<div class="card-meta">${metaRow('Рост', `${detail.height} см`)}${metaRow('Вес', `${detail.weight} кг`)}${metaRow('Сила', `${detail.strength}/5`)}${metaRow('Выносливость', `${detail.endurance}/5`)}${metaRow('Ловкость', `${detail.agility}/5`)}${metaRow('Расход припасов', `${detail.supplies}/5`)}<p>Показатели условные и используются для отыгрыша.</p></div>`;
+  if (key === 'trait') return `<div class="card-meta">${metaRow('Тип черты', detail.group)}</div>`;
+  if (key === 'hobby') return `<div class="card-meta">${metaRow('Уровень увлечения', detail.level)}${metaRow('Опыт', formatExperience(detail.months ?? detail.years * 12))}</div>`;
+  if (key === 'fear') return `<div class="card-meta">${metaRow('Выраженность страха', detail.intensity)}</div>`;
+  if (key === 'fact') return `<div class="card-meta">${metaRow('Связанный участник', detail.targetName)}<p>${esc(detail.description)}</p></div>`;
+  if (key === 'bag') return `<div class="card-meta">${metaRow('Предметов в рюкзаке', detail.items.length)}${detail.items.slice(1).map(item => `<div class="bag-extra"><strong>${esc(item)}</strong><p>${esc(describeCard('bag', item))}</p></div>`).join('')}</div>`;
   return '';
 }
 
@@ -811,17 +840,19 @@ function hostPanel() {
   const editable = ['reveal', 'discussion', 'result'].includes(room.phase);
   const disable = editable ? '' : 'disabled';
   const fieldSelect = `<select id="host-field" aria-label="Характеристика" data-keep>${Object.entries(labels).map(([key, label]) => `<option value="${key}">${label}</option>`).join('')}</select>`;
-  return `<section class="panel host-panel" data-mobile-panel="host"><div class="row"><h2>Панель ведущего</h2><span class="badge active">Управление</span></div>${room.phase !== 'lobby' ? `<div class="host-group"><h3>Таймер</h3><div class="timer" data-timer>—</div><div class="host-buttons">${[15, 30, 60, 0].map(seconds => button('hostTimer', seconds ? `${seconds} с` : 'Стоп', `data-seconds="${seconds}" ${room.phase === 'finished' ? 'disabled' : ''}`)).join('')}</div></div><div class="host-group"><h3>Ход партии</h3>${button('voteStart', 'Начать голосование', room.phase === 'discussion' ? '' : 'disabled', 'wide')}${button('hostFinishVote', 'Завершить голосование', room.phase === 'vote' ? '' : 'disabled', 'wide')}${button('hostSkip', 'Закончить раунд без исключения', room.round === 1 && !room.skipped && ['discussion','vote'].includes(room.phase) ? '' : 'disabled', 'wide')}${button('next', 'Следующий раунд', room.phase === 'result' ? '' : 'disabled', 'wide')}</div><div class="host-group"><h3>Катастрофа и убежище</h3>${button('hostScenario', 'Изменить катаклизм', disable, 'wide')}${button('hostShelter', 'Перегенерировать бункер', disable, 'wide')}<div class="capacity-control"><span>Мест в бункере <strong>${room.capacity}</strong></span>${button('hostCapacity', '−', `data-delta="-1" ${editable && room.capacity > 1 ? '' : 'disabled'}`)}${button('hostCapacity', '+', `data-delta="1" ${editable && room.capacity < active.length ? '' : 'disabled'}`)}</div></div><details class="host-group" data-keep-panel="edit"><summary>Изменить характеристики</summary>${selectPlayers('host-player', active)}${fieldSelect}${button('hostReroll', 'Перегенерировать', disable, 'wide')}${selectPlayers('host-other', active, 'Второй игрок')}${button('hostSwap', 'Обменять характеристики', disable, 'wide')}${button('hostDisclose', 'Раскрыть случайную карту', disable, 'wide')}</details><details class="host-group" data-keep-panel="levels"><summary>Изменить опыт и здоровье</summary>${selectPlayers('host-detail-player', active)}<select id="host-profession-level" aria-label="Уровень профессии" data-keep>${['Дилетант','Любитель','Стажёр','Специалист','Профессионал','Эксперт'].map(level => `<option>${level}</option>`).join('')}</select>${button('hostJobLevel', 'Изменить уровень профессии', disable, 'wide')}<select id="host-health-severity" aria-label="Степень тяжести" data-keep><option value="mild">Лёгкая</option><option value="moderate">Средняя</option><option value="severe">Тяжёлая</option><option value="critical">Критическая</option></select>${button('hostHealthSeverity', 'Изменить степень тяжести', disable, 'wide')}</details><details class="host-group" data-keep-panel="return"><summary>Вернуть игрока</summary>${selectPlayers('host-revive', eliminated)}${button('hostRevive', 'Вернуть в лагерь', editable && eliminated.length ? '' : 'disabled', 'wide')}</details>${button('hostDice', 'Бросить кубик', room.phase === 'finished' ? 'disabled' : '', 'wide')}` : ''}<details class="host-group" data-keep-panel="transfer"><summary>Сменить ведущего</summary>${selectPlayers('host-transfer', others)}${button('hostTransfer', 'Передать управление', others.length ? '' : 'disabled', 'wide')}</details><div class="host-group">${room.phase !== 'lobby' ? button('hostLobby', 'Вернуться в лобби', '', 'wide') + button('hostRestart', 'Начать игру заново', '', 'primary wide') : ''}${button('hostClose', 'Закрыть комнату', '', 'danger-button wide')}</div></section>`;
+  return `<section class="panel host-panel" data-mobile-panel="host"><div class="row"><h2>Панель ведущего</h2><span class="badge active">Управление</span></div>${room.phase !== 'lobby' ? `<div class="host-group"><h3>Таймер</h3><div class="timer" data-timer>—</div><div class="host-buttons">${[15, 30, 60, 0].map(seconds => button('hostTimer', seconds ? `${seconds} с` : 'Стоп', `data-seconds="${seconds}" ${room.phase === 'finished' ? 'disabled' : ''}`)).join('')}</div></div><div class="host-group"><h3>Ход партии</h3>${button('voteStart', 'Начать голосование', room.phase === 'discussion' ? '' : 'disabled', 'wide')}${button('hostFinishVote', 'Завершить голосование', room.phase === 'vote' ? '' : 'disabled', 'wide')}${button('hostSkip', 'Закончить раунд без исключения', room.round === 1 && !room.skipped && ['discussion','vote'].includes(room.phase) ? '' : 'disabled', 'wide')}${button('next', 'Следующий раунд', room.phase === 'result' ? '' : 'disabled', 'wide')}</div><div class="host-group"><h3>Катастрофа и убежище</h3>${button('hostScenario', 'Изменить катаклизм', disable, 'wide')}${button('hostShelter', 'Перегенерировать бункер', disable, 'wide')}<div class="capacity-control"><span>Мест в бункере <strong>${room.capacity}</strong></span>${button('hostCapacity', '−', `data-delta="-1" ${editable && room.capacity > 1 ? '' : 'disabled'}`)}${button('hostCapacity', '+', `data-delta="1" ${editable && room.capacity < active.length ? '' : 'disabled'}`)}</div></div><details class="host-group" data-keep-panel="edit"><summary>Изменить характеристики</summary>${selectPlayers('host-player', active)}${fieldSelect}${button('hostReroll', 'Перегенерировать', disable, 'wide')}${selectPlayers('host-other', active, 'Второй игрок')}${button('hostSwap', 'Обменять характеристики', disable, 'wide')}${button('hostDisclose', 'Раскрыть случайную карту', disable, 'wide')}</details><details class="host-group" data-keep-panel="levels"><summary>Изменить опыт и здоровье</summary>${selectPlayers('host-detail-player', active)}<select id="host-profession-level" aria-label="Уровень профессии" data-keep>${['Дилетант','Стажёр','Любитель','Специалист','Профессионал','Эксперт'].map(level => `<option>${level}</option>`).join('')}</select>${button('hostJobLevel', 'Изменить уровень профессии', disable, 'wide')}<select id="host-hobby-level" aria-label="Уровень хобби" data-keep>${['Новичок','Любитель','Опытный','Продвинутый','Мастер'].map(level => `<option>${level}</option>`).join('')}</select>${button('hostHobbyLevel', 'Изменить опыт хобби', disable, 'wide')}${button('hostGender', 'Изменить пол персонажа', disable, 'wide')}<select id="host-health-severity" aria-label="Степень тяжести" data-keep><option value="mild">Лёгкая</option><option value="moderate">Средняя</option><option value="severe">Тяжёлая</option><option value="critical">Критическая</option></select>${button('hostHealthSeverity', 'Изменить степень тяжести', disable, 'wide')}</details><details class="host-group" data-keep-panel="return"><summary>Вернуть игрока</summary>${selectPlayers('host-revive', eliminated)}${button('hostRevive', 'Вернуть в лагерь', editable && eliminated.length ? '' : 'disabled', 'wide')}</details>${button('hostDice', 'Бросить кубик', room.phase === 'finished' ? 'disabled' : '', 'wide')}` : ''}<details class="host-group" data-keep-panel="transfer"><summary>Сменить ведущего</summary>${selectPlayers('host-transfer', others)}${button('hostTransfer', 'Передать управление', others.length ? '' : 'disabled', 'wide')}</details><div class="host-group">${room.phase !== 'lobby' ? button('hostLobby', 'Вернуться в лобби', '', 'wide') + button('hostRestart', 'Начать игру заново', '', 'primary wide') : ''}${button('hostClose', 'Закрыть комнату', '', 'danger-button wide')}</div></section>`;
 }
 
 function abilityPanel(me) {
   if (!me.abilities?.length) return '';
   const allowed = me.alive && ['reveal', 'discussion', 'result'].includes(room.phase);
+  const skill = me.professionSkill;
+  const professional = skill ? `<div class="profession-ability"><div class="row"><span class="eyebrow">Профессиональная возможность</span><span class="badge ${skill.used ? '' : 'active'}">${skill.used ? 'Использована' : skill.type === 'passive' ? 'Пассивная' : 'Активная'}</span></div><h3>${esc(skill.title)}</h3><p>${esc(skill.description)}</p>${skill.type === 'active' && !skill.used ? `${skill.target === 'player' ? selectPlayers('profession-target', room.players.filter(p => p.alive)) : ''}${button('professionAbility', 'Использовать профессиональный навык', allowed && me.revealed.includes('job') ? '' : 'disabled', 'wide')}` : ''}</div>` : '<p class="muted">Профессиональная возможность недоступна при начальном опыте.</p>';
   return `<section class="panel abilities-panel" data-mobile-panel="abilities"><div class="row"><h2>Спец. возможности</h2><span class="badge active">${me.abilities.filter(card => !card.used).length} / ${me.abilities.length}</span></div><p class="muted">Каждая карта используется один раз между голосованиями.</p><div class="ability-grid">${me.abilities.map(card => {
     const players = room.players.filter(p => card.target === 'eliminated' ? !p.alive : p.alive && (card.target !== 'other' || p.id !== me.id));
     const available = allowed && !card.used && (card.target === 'none' || players.length > 0);
     return `<article class="ability-card ${card.used ? 'used' : ''}"><div class="row"><span class="eyebrow">Способность</span>${card.used ? '<span class="badge">Использована</span>' : ''}</div><h3>${esc(card.title)}</h3><p>${esc(card.description)}</p>${card.target !== 'none' && !card.used ? selectPlayers('ability-' + card.id, players) : ''}${card.used ? '' : button('ability', 'Использовать', `data-id="${card.id}" ${available ? '' : 'disabled'}`, 'wide')}</article>`;
-  }).join('')}</div></section>`;
+  }).join('')}</div>${professional}</section>`;
 }
 
 function updateTimer() {
@@ -875,9 +906,9 @@ function game(host, me, personalCode = '') {
     .filter(([, text]) => text).map(([title, text]) => `<div class="story-section"><h3>${title}</h3><p>${esc(text)}</p></div>`).join('');
   const alive = room.players.filter(p => p.alive);
   const canReveal = room.phase === 'reveal' && me.alive && !room.revealedThisRound.includes(me.id);
-  const cards = Object.entries(labels).map(([key, label]) => { const open = me.revealed.includes(key); const value = me.cards[key]; const allowed = canReveal && (room.round !== 1 || key === 'job' || me.revealed.includes('job')); return `<div class="card ${open ? 'open' : ''}"><span>${label}</span><p class="card-explanation">${esc(describeCard(key, value))}</p><strong>${esc(value)}</strong>${cardMetadata(me, key)}${open ? '<div class="muted">Раскрыто</div>' : room.phase === 'finished' ? '' : button('reveal', 'Раскрыть', `data-key="${key}" ${allowed ? '' : 'disabled'}`)}</div>`; }).join('');
+  const cards = Object.entries(labels).map(([key, label]) => { const open = me.revealed.includes(key); const value = me.cards[key]; const allowed = canReveal && (room.round !== 1 || key === 'job' || me.revealed.includes('job')); return `<div class="card ${open ? 'open' : ''}">${characteristicLink(key)}<p class="card-explanation">${esc(describeCard(key, value))}</p><strong>${esc(cardValue(me,key))}</strong>${cardMetadata(me, key)}${open ? '<div class="muted">Раскрыто</div>' : room.phase === 'finished' ? '' : button('reveal', 'Раскрыть', `data-key="${key}" ${allowed ? '' : 'disabled'}`)}</div>`; }).join('');
   const mobile = globalThis.matchMedia?.('(max-width: 900px)').matches === true;
-  const other = room.players.filter(p => p.id !== me.id).map(p => `<div class="other ${p.alive ? '' : 'dead'}"><details class="player-disclosure" data-player-panel="${p.id}" ${mobile ? '' : 'open'}><summary><span class="row"><strong>${esc(p.name)}</strong><span class="badge ${p.alive ? 'active' : 'danger'}">${p.alive ? 'В игре' : 'Исключён'}</span>${room.shield === p.id ? '<span class="badge active">Защищён</span>' : ''}</span><span class="player-card-count">Открыто ${Object.keys(p.cards).length} из ${Object.keys(labels).length}</span></summary>${Object.entries(p.cards).map(([k, v]) => `<div class="other-card"><span>${labels[k]}</span><p class="card-explanation">${esc(describeCard(k, v))}</p><strong>${esc(v)}</strong>${cardMetadata(p, k)}</div>`).join('') || '<p>Характеристики скрыты</p>'}</details>${room.phase === 'vote' && me.alive && p.alive && !room.myVote ? button('vote', 'Голосовать за исключение', `data-target="${p.id}"`, 'vote wide') : ''}</div>`).join('');
+  const other = room.players.filter(p => p.id !== me.id).map(p => `<div class="other ${p.alive ? '' : 'dead'}"><details class="player-disclosure" data-player-panel="${p.id}" ${mobile ? '' : 'open'}><summary><span class="row"><strong>${esc(p.name)}</strong><span class="badge ${p.alive ? 'active' : 'danger'}">${p.alive ? 'В игре' : 'Исключён'}</span>${room.shield === p.id ? '<span class="badge active">Защищён</span>' : ''}</span><span class="player-card-count">Открыто ${Object.keys(p.cards).length} из ${Object.keys(labels).length}</span></summary>${Object.entries(p.cards).map(([k, v]) => `<div class="other-card">${characteristicLink(k)}<p class="card-explanation">${esc(describeCard(k, v))}</p><strong>${esc(cardValue(p,k))}</strong>${cardMetadata(p, k)}</div>`).join('') || '<p>Характеристики скрыты</p>'}</details>${room.phase === 'vote' && me.alive && p.alive && !room.myVote ? button('vote', 'Голосовать за исключение', `data-target="${p.id}"`, 'vote wide') : ''}</div>`).join('');
   let controls = '';
   if (room.phase === 'reveal') controls = `<p class="muted">${canReveal ? room.round === 1 && !me.revealed.includes('job') ? 'В первом раунде раскройте свою профессию.' : 'Выберите одну характеристику, которую готовы открыть участникам.' : 'Ожидайте раскрытия характеристик остальных игроков.'}</p>`;
   if (room.phase === 'discussion') controls = `<p class="muted">Обсудите открытые характеристики в чате. Ведущий может запустить голосование.</p>${host ? button('voteStart', 'Начать голосование', '', 'primary wide') : ''}`;
@@ -955,15 +986,66 @@ app.addEventListener('click', async event => {
     await send(action, { id, target: selected });
     return;
   }
+  if (action === 'professionAbility') {
+    const target = document.getElementById('profession-target');
+    if (target && !target.value) { notify('Выберите участника.'); return; }
+    await send(action, { target: target?.value }); return;
+  }
   if (action.startsWith('host')) {
     const val = id => document.getElementById(id)?.value;
-    await send(action, { seconds: Number(target.dataset.seconds), delta: Number(target.dataset.delta), key: val('host-field'), other: val('host-other'), level: val('host-profession-level'), severity: val('host-health-severity'), target: val(action === 'hostTransfer' ? 'host-transfer' : action === 'hostRevive' ? 'host-revive' : ['hostJobLevel', 'hostHealthSeverity'].includes(action) ? 'host-detail-player' : 'host-player') });
+    await send(action, { seconds: Number(target.dataset.seconds), delta: Number(target.dataset.delta), key: val('host-field'), other: val('host-other'), level: val(action === 'hostHobbyLevel' ? 'host-hobby-level' : 'host-profession-level'), severity: val('host-health-severity'), target: val(action === 'hostTransfer' ? 'host-transfer' : action === 'hostRevive' ? 'host-revive' : ['hostJobLevel', 'hostHobbyLevel', 'hostGender', 'hostHealthSeverity'].includes(action) ? 'host-detail-player' : 'host-player') });
     return;
   }
   await send(action, { key: target.dataset.key, target: target.dataset.target });
 });
 app.addEventListener('submit', async event => { if (event.target.id !== 'chat') return; event.preventDefault(); const input = document.querySelector('#message'); const text = input.value; input.value = ''; await send('chat', { text }); });
-render();
-if (session) send('state', {}, true);
-setInterval(() => { if (session) send('state', {}, true); }, 1000);
-setInterval(updateTimer, 250);
+
+const wikiDescriptions = {
+  age: 'Пол, возрастная группа и личное отношение персонажа к созданию семьи. Возраст ограничивает возможный стаж; семейные планы не устанавливают медицинскую способность иметь детей.',
+  body: 'Тип телосложения, рост, вес и условные игровые показатели силы, выносливости, ловкости и расхода припасов.',
+  trait: 'Тип личностной черты описывает вероятное поведение персонажа. У каждого качества есть собственные преимущества и сложности в зависимости от ситуации.',
+  job: 'Основная специализация персонажа, раскрываемая первой. Включает стаж, уровень подготовки и возможный профессиональный навык.',
+  health: 'Физическое, психическое или другое состояние здоровья. Для подходящих заболеваний указывается игровая степень тяжести; здоровым персонажам и стабильным особенностям она не назначается.',
+  hobby: 'Увлечение, которым персонаж занимался вне работы. У карточки есть отдельный опыт и уровень навыка.',
+  fear: 'Страх или фобия с указанной выраженностью. Важность зависит от окружающей обстановки и жизненного опыта персонажа.',
+  inventory: 'Один крупный предмет, который персонаж привёз или принёс при эвакуации. Он может обеспечивать всю группу или иметь ограниченное применение.',
+  bag: 'Личные переносимые вещи персонажа. В начальной раздаче обычно два предмета, дополнительные могут появиться благодаря игровым возможностям.',
+  fact: 'Сведения о прошлом, опыте и связях персонажа. Некоторые карточки привязываются к другому участнику комнаты и служат поводом для отыгрыша.',
+  special: 'Две случайные одноразовые специальные возможности. Они действуют между голосованиями и могут изменять положение игроков или условия убежища.'
+};
+
+function wikiLevelTable(levels) {
+  return `<div class="wiki-levels">${levels.map(level => `<div><strong>${esc(level.name)}</strong><span>${formatExperience(level.minMonths)} – ${formatExperience(level.maxMonths)}</span></div>`).join('')}</div>`;
+}
+
+async function renderCatalog() {
+  document.title = 'Справочник характеристик — Бункер';
+  app.innerHTML = '<section class="panel"><h1 class="roomtitle">Справочник характеристик</h1><p>Загрузка…</p></section>';
+  try {
+    const response = await fetch('/api/catalog');
+    if (!response.ok) throw new Error('Справочник не загрузился.');
+    const data = await response.json();
+    const tabs = { ...labels, special: 'Спец. возможности' };
+    const requested = new URLSearchParams(location.search).get('type');
+    const type = Object.hasOwn(tabs, requested) ? requested : 'job';
+    const variants = type === 'special' ? data.abilities.map(item => ({ name: item.title, description: item.description })) : data.fields[type].map(name => ({ name, description: describeCard(type, name) }));
+    const levelInfo = type === 'job' ? wikiLevelTable(data.professionLevels) : type === 'hobby' ? wikiLevelTable(data.hobbyLevels) : '';
+    app.innerHTML = `<section class="wiki-layout"><div class="wiki-sidebar panel"><h2>Характеристики</h2><nav class="wiki-nav" aria-label="Категории справочника">${Object.entries(tabs).map(([key, label]) => `<a href="/wiki?type=${key}" ${key === type ? 'aria-current="page"' : ''}>${label} <small>${key === 'special' ? data.abilities.length : data.fields[key].length}</small></a>`).join('')}</nav><a class="wiki-back" href="/">Вернуться к игре</a></div><section class="panel wiki-main"><div class="eyebrow">Справочник / ${tabs[type]}</div><h1 class="roomtitle">${tabs[type]}</h1><p class="lead">${wikiDescriptions[type]}</p>${levelInfo}<label for="wiki-search" class="muted">Поиск по вариантам</label><input id="wiki-search" type="search" placeholder="Введите название…"><p class="muted" id="wiki-count"></p><div id="wiki-items" class="wiki-items"></div></section></section>`;
+    const search = document.querySelector('#wiki-search');
+    function update() {
+      const query = search.value.trim().toLocaleLowerCase('ru');
+      const results = variants.filter(item => `${item.name} ${item.description}`.toLocaleLowerCase('ru').includes(query));
+      document.querySelector('#wiki-count').textContent = `${results.length} / ${variants.length}`;
+      document.querySelector('#wiki-items').innerHTML = results.map(item => `<article class="wiki-item"><h3>${esc(item.name)}</h3><p>${esc(item.description)}</p></article>`).join('') || '<p class="muted">Подходящих вариантов нет.</p>';
+    }
+    search.addEventListener('input', update); update();
+  } catch (error) { app.innerHTML = `<section class="panel"><p>${esc(error.message)}</p><a href="/wiki">Повторить попытку</a></section>`; }
+}
+
+if (location.pathname === '/wiki') renderCatalog();
+else {
+  render();
+  if (session) send('state', {}, true);
+  setInterval(() => { if (session) send('state', {}, true); }, 1000);
+  setInterval(updateTimer, 250);
+}
