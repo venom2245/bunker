@@ -706,6 +706,8 @@ if (invitedRoom && session && session.code !== invitedRoom) {
 }
 let room = null;
 let lastState = '';
+let mobileView = 'character';
+let previousPhase = null;
 let pendingRequest = null;
 let toastTimer;
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
@@ -754,7 +756,12 @@ async function performRequest(payload, previous, quiet) {
       forgetReturn(session.code);
     }
     const state = JSON.stringify(data.room);
-    if (state !== lastState) { room = data.room; lastState = state; render(); }
+    if (state !== lastState) {
+      const oldRoom = room;
+      room = data.room; lastState = state;
+      if (oldRoom && room.phase !== 'lobby' && JSON.stringify({ ...oldRoom, messages: [] }) === JSON.stringify({ ...room, messages: [] })) updateChatLog();
+      else render();
+    }
     document.querySelector('#connection').innerHTML = '<i></i> Связь установлена';
   } catch (error) {
     if (!quiet) notify(error.message); else document.querySelector('#connection').textContent = 'Нет связи. Переподключение…';
@@ -764,7 +771,7 @@ async function performRequest(payload, previous, quiet) {
 function leave(remember = false) {
   if (remember && session) localStorage.setItem('rubezh-return', JSON.stringify({ ...session, name: room?.players.find(p => p.id === room.you)?.name || session.name }));
   else if (session) forgetReturn(session.code);
-  session = null; room = null; lastState = ''; localStorage.removeItem('rubezh-session'); render();
+  session = null; room = null; lastState = ''; mobileView = 'character'; previousPhase = null; localStorage.removeItem('rubezh-session'); render();
 }
 
 function landing() {
@@ -804,13 +811,13 @@ function hostPanel() {
   const editable = ['reveal', 'discussion', 'result'].includes(room.phase);
   const disable = editable ? '' : 'disabled';
   const fieldSelect = `<select id="host-field" aria-label="Характеристика" data-keep>${Object.entries(labels).map(([key, label]) => `<option value="${key}">${label}</option>`).join('')}</select>`;
-  return `<section class="panel host-panel"><div class="row"><h2>Панель ведущего</h2><span class="badge active">Управление</span></div>${room.phase !== 'lobby' ? `<div class="host-group"><h3>Таймер</h3><div class="timer" data-timer>—</div><div class="host-buttons">${[15, 30, 60, 0].map(seconds => button('hostTimer', seconds ? `${seconds} с` : 'Стоп', `data-seconds="${seconds}" ${room.phase === 'finished' ? 'disabled' : ''}`)).join('')}</div></div><div class="host-group"><h3>Ход партии</h3>${button('voteStart', 'Начать голосование', room.phase === 'discussion' ? '' : 'disabled', 'wide')}${button('hostFinishVote', 'Завершить голосование', room.phase === 'vote' ? '' : 'disabled', 'wide')}${button('hostSkip', 'Закончить раунд без исключения', room.round === 1 && !room.skipped && ['discussion','vote'].includes(room.phase) ? '' : 'disabled', 'wide')}${button('next', 'Следующий раунд', room.phase === 'result' ? '' : 'disabled', 'wide')}</div><div class="host-group"><h3>Катастрофа и убежище</h3>${button('hostScenario', 'Изменить катаклизм', disable, 'wide')}${button('hostShelter', 'Перегенерировать бункер', disable, 'wide')}<div class="capacity-control"><span>Мест в бункере <strong>${room.capacity}</strong></span>${button('hostCapacity', '−', `data-delta="-1" ${editable && room.capacity > 1 ? '' : 'disabled'}`)}${button('hostCapacity', '+', `data-delta="1" ${editable && room.capacity < active.length ? '' : 'disabled'}`)}</div></div><details class="host-group" data-keep-panel="edit"><summary>Изменить характеристики</summary>${selectPlayers('host-player', active)}${fieldSelect}${button('hostReroll', 'Перегенерировать', disable, 'wide')}${selectPlayers('host-other', active, 'Второй игрок')}${button('hostSwap', 'Обменять характеристики', disable, 'wide')}${button('hostDisclose', 'Раскрыть случайную карту', disable, 'wide')}</details><details class="host-group" data-keep-panel="levels"><summary>Изменить опыт и здоровье</summary>${selectPlayers('host-detail-player', active)}<select id="host-profession-level" aria-label="Уровень профессии" data-keep>${['Дилетант','Любитель','Стажёр','Специалист','Профессионал','Эксперт'].map(level => `<option>${level}</option>`).join('')}</select>${button('hostJobLevel', 'Изменить уровень профессии', disable, 'wide')}<select id="host-health-severity" aria-label="Степень тяжести" data-keep><option value="mild">Лёгкая</option><option value="moderate">Средняя</option><option value="severe">Тяжёлая</option><option value="critical">Критическая</option></select>${button('hostHealthSeverity', 'Изменить степень тяжести', disable, 'wide')}</details><details class="host-group" data-keep-panel="return"><summary>Вернуть игрока</summary>${selectPlayers('host-revive', eliminated)}${button('hostRevive', 'Вернуть в лагерь', editable && eliminated.length ? '' : 'disabled', 'wide')}</details>${button('hostDice', 'Бросить кубик', room.phase === 'finished' ? 'disabled' : '', 'wide')}` : ''}<details class="host-group" data-keep-panel="transfer"><summary>Сменить ведущего</summary>${selectPlayers('host-transfer', others)}${button('hostTransfer', 'Передать управление', others.length ? '' : 'disabled', 'wide')}</details><div class="host-group">${room.phase !== 'lobby' ? button('hostLobby', 'Вернуться в лобби', '', 'wide') + button('hostRestart', 'Начать игру заново', '', 'primary wide') : ''}${button('hostClose', 'Закрыть комнату', '', 'danger-button wide')}</div></section>`;
+  return `<section class="panel host-panel" data-mobile-panel="host"><div class="row"><h2>Панель ведущего</h2><span class="badge active">Управление</span></div>${room.phase !== 'lobby' ? `<div class="host-group"><h3>Таймер</h3><div class="timer" data-timer>—</div><div class="host-buttons">${[15, 30, 60, 0].map(seconds => button('hostTimer', seconds ? `${seconds} с` : 'Стоп', `data-seconds="${seconds}" ${room.phase === 'finished' ? 'disabled' : ''}`)).join('')}</div></div><div class="host-group"><h3>Ход партии</h3>${button('voteStart', 'Начать голосование', room.phase === 'discussion' ? '' : 'disabled', 'wide')}${button('hostFinishVote', 'Завершить голосование', room.phase === 'vote' ? '' : 'disabled', 'wide')}${button('hostSkip', 'Закончить раунд без исключения', room.round === 1 && !room.skipped && ['discussion','vote'].includes(room.phase) ? '' : 'disabled', 'wide')}${button('next', 'Следующий раунд', room.phase === 'result' ? '' : 'disabled', 'wide')}</div><div class="host-group"><h3>Катастрофа и убежище</h3>${button('hostScenario', 'Изменить катаклизм', disable, 'wide')}${button('hostShelter', 'Перегенерировать бункер', disable, 'wide')}<div class="capacity-control"><span>Мест в бункере <strong>${room.capacity}</strong></span>${button('hostCapacity', '−', `data-delta="-1" ${editable && room.capacity > 1 ? '' : 'disabled'}`)}${button('hostCapacity', '+', `data-delta="1" ${editable && room.capacity < active.length ? '' : 'disabled'}`)}</div></div><details class="host-group" data-keep-panel="edit"><summary>Изменить характеристики</summary>${selectPlayers('host-player', active)}${fieldSelect}${button('hostReroll', 'Перегенерировать', disable, 'wide')}${selectPlayers('host-other', active, 'Второй игрок')}${button('hostSwap', 'Обменять характеристики', disable, 'wide')}${button('hostDisclose', 'Раскрыть случайную карту', disable, 'wide')}</details><details class="host-group" data-keep-panel="levels"><summary>Изменить опыт и здоровье</summary>${selectPlayers('host-detail-player', active)}<select id="host-profession-level" aria-label="Уровень профессии" data-keep>${['Дилетант','Любитель','Стажёр','Специалист','Профессионал','Эксперт'].map(level => `<option>${level}</option>`).join('')}</select>${button('hostJobLevel', 'Изменить уровень профессии', disable, 'wide')}<select id="host-health-severity" aria-label="Степень тяжести" data-keep><option value="mild">Лёгкая</option><option value="moderate">Средняя</option><option value="severe">Тяжёлая</option><option value="critical">Критическая</option></select>${button('hostHealthSeverity', 'Изменить степень тяжести', disable, 'wide')}</details><details class="host-group" data-keep-panel="return"><summary>Вернуть игрока</summary>${selectPlayers('host-revive', eliminated)}${button('hostRevive', 'Вернуть в лагерь', editable && eliminated.length ? '' : 'disabled', 'wide')}</details>${button('hostDice', 'Бросить кубик', room.phase === 'finished' ? 'disabled' : '', 'wide')}` : ''}<details class="host-group" data-keep-panel="transfer"><summary>Сменить ведущего</summary>${selectPlayers('host-transfer', others)}${button('hostTransfer', 'Передать управление', others.length ? '' : 'disabled', 'wide')}</details><div class="host-group">${room.phase !== 'lobby' ? button('hostLobby', 'Вернуться в лобби', '', 'wide') + button('hostRestart', 'Начать игру заново', '', 'primary wide') : ''}${button('hostClose', 'Закрыть комнату', '', 'danger-button wide')}</div></section>`;
 }
 
 function abilityPanel(me) {
   if (!me.abilities?.length) return '';
   const allowed = me.alive && ['reveal', 'discussion', 'result'].includes(room.phase);
-  return `<section class="panel abilities-panel"><div class="row"><h2>Спец. возможности</h2><span class="badge active">${me.abilities.filter(card => !card.used).length} / ${me.abilities.length}</span></div><p class="muted">Каждая карта используется один раз между голосованиями.</p><div class="ability-grid">${me.abilities.map(card => {
+  return `<section class="panel abilities-panel" data-mobile-panel="abilities"><div class="row"><h2>Спец. возможности</h2><span class="badge active">${me.abilities.filter(card => !card.used).length} / ${me.abilities.length}</span></div><p class="muted">Каждая карта используется один раз между голосованиями.</p><div class="ability-grid">${me.abilities.map(card => {
     const players = room.players.filter(p => card.target === 'eliminated' ? !p.alive : p.alive && (card.target !== 'other' || p.id !== me.id));
     const available = allowed && !card.used && (card.target === 'none' || players.length > 0);
     return `<article class="ability-card ${card.used ? 'used' : ''}"><div class="row"><span class="eyebrow">Способность</span>${card.used ? '<span class="badge">Использована</span>' : ''}</div><h3>${esc(card.title)}</h3><p>${esc(card.description)}</p>${card.target !== 'none' && !card.used ? selectPlayers('ability-' + card.id, players) : ''}${card.used ? '' : button('ability', 'Использовать', `data-id="${card.id}" ${available ? '' : 'disabled'}`, 'wide')}</article>`;
@@ -822,26 +829,62 @@ function updateTimer() {
   document.querySelectorAll('[data-timer]').forEach(el => { el.textContent = seconds === null ? '—' : `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`; });
 }
 
-function lobby(host, capacity) {
-  const options = Array.from({ length: Math.max(0, room.players.length - 1) }, (_, i) => i + 1).map(n => `<option value="${n}" ${n === Number(capacity || Math.ceil(room.players.length / 2)) ? 'selected' : ''}>${n}</option>`).join('');
-  return `<div class="roomgrid"><div class="panel"><div class="row"><h2>Участники</h2><span class="badge">${room.players.length} / 12</span></div>${playerList()}${host ? button('addBot', '+ Добавить бота', room.players.length >= 12 ? 'disabled' : '', 'wide') : ''}</div><div class="stack"><div class="panel form"><h2>Приглашение</h2><div class="code">${room.code}</div>${button('copy', 'Копировать ссылку', '', 'wide')}<div class="divider">Настройки партии</div>${host ? `<label for="capacity">Мест в убежище</label><select id="capacity" ${room.players.length < 3 ? 'disabled' : ''}>${options}</select>${button('start', 'Начать игру', room.players.length < 3 ? 'disabled' : '', 'primary wide')}<p class="muted">Для начала нужно минимум 3 игрока.</p>` : '<p class="muted">Ожидайте, пока ведущий начнёт игру.</p>'}</div>${host ? hostPanel() : ''}</div></div>`;
+function chatMarkup() {
+  return room.messages.map(m => `<p><b>${esc(m.name)}</b> ${esc(m.text)}</p>`).join('') || '<p class="muted">Сообщений пока нет.</p>';
 }
 
-function game(host, me) {
+function updateChatLog() {
+  const log = document.querySelector('#chatlog');
+  if (!log) return;
+  const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+  const position = log.scrollTop;
+  log.innerHTML = chatMarkup();
+  log.scrollTop = nearBottom ? log.scrollHeight : position;
+}
+
+function mobileNavigation(host) {
+  const tabs = [
+    ['character', 'Карты', '▤', 'Ваш персонаж'],
+    ['abilities', 'Спец.', '✦', 'Специальные возможности'],
+    ['players', 'Игроки', '◎', 'Другие участники'],
+    ['scenario', 'Сценарий', '◇', 'Катастрофа и убежище'],
+    ['chat', 'Чат', '▱', 'Общий чат']
+  ];
+  if (host) tabs.push(['host', 'Ведущий', '⚙', 'Панель ведущего']);
+  return `<nav class="mobile-nav" aria-label="Разделы игры">${tabs.map(([id, label, icon, name]) => `<button data-action="mobileView" data-view="${id}" aria-label="${name}" aria-pressed="${mobileView === id}"><span class="nav-symbol" aria-hidden="true">${icon}</span><span>${label}</span></button>`).join('')}</nav>`;
+}
+
+function selectMobileView(view) {
+  const grid = document.querySelector('.game-grid');
+  if (!grid || !['character', 'abilities', 'players', 'scenario', 'chat', 'host'].includes(view)) return;
+  if (view === 'host' && room.host !== room.you) return;
+  mobileView = view;
+  grid.dataset.view = view;
+  document.querySelectorAll('.mobile-nav [data-view]').forEach(tab => tab.setAttribute('aria-pressed', String(tab.dataset.view === view)));
+  window.scrollTo({ top: 0, behavior: 'auto' });
+}
+
+function lobby(host, capacity) {
+  const options = Array.from({ length: Math.max(0, room.players.length - 1) }, (_, i) => i + 1).map(n => `<option value="${n}" ${n === Number(capacity || Math.ceil(room.players.length / 2)) ? 'selected' : ''}>${n}</option>`).join('');
+  return `<div class="roomgrid lobby-grid"><div class="panel lobby-players"><div class="row"><h2>Участники</h2><span class="badge">${room.players.length} / 12</span></div>${playerList()}${host ? button('addBot', '+ Добавить бота', room.players.length >= 12 ? 'disabled' : '', 'wide') : ''}</div><div class="stack"><div class="panel form lobby-invite"><h2>Приглашение</h2><div class="code">${room.code}</div>${button('copy', 'Копировать ссылку', '', 'wide')}<div class="divider">Настройки партии</div>${host ? `<label for="capacity">Мест в убежище</label><select id="capacity" ${room.players.length < 3 ? 'disabled' : ''}>${options}</select>${button('start', 'Начать игру', room.players.length < 3 ? 'disabled' : '', 'primary wide')}<p class="muted">Для начала нужно минимум 3 игрока.</p>` : '<p class="muted">Ожидайте, пока ведущий начнёт игру.</p>'}</div>${host ? hostPanel() : ''}</div></div>`;
+}
+
+function game(host, me, personalCode = '') {
   const scenario = room.scenario;
   const story = [ ['Как началась катастрофа', scenario.description], ['Что произошло дальше', scenario.timeline], ['Обстановка на поверхности', scenario.outside], ['Последние сведения перед изоляцией', scenario.reports] ]
     .filter(([, text]) => text).map(([title, text]) => `<div class="story-section"><h3>${title}</h3><p>${esc(text)}</p></div>`).join('');
   const alive = room.players.filter(p => p.alive);
   const canReveal = room.phase === 'reveal' && me.alive && !room.revealedThisRound.includes(me.id);
   const cards = Object.entries(labels).map(([key, label]) => { const open = me.revealed.includes(key); const value = me.cards[key]; const allowed = canReveal && (room.round !== 1 || key === 'job' || me.revealed.includes('job')); return `<div class="card ${open ? 'open' : ''}"><span>${label}</span><p class="card-explanation">${esc(describeCard(key, value))}</p><strong>${esc(value)}</strong>${cardMetadata(me, key)}${open ? '<div class="muted">Раскрыто</div>' : room.phase === 'finished' ? '' : button('reveal', 'Раскрыть', `data-key="${key}" ${allowed ? '' : 'disabled'}`)}</div>`; }).join('');
-  const other = room.players.filter(p => p.id !== me.id).map(p => `<div class="other ${p.alive ? '' : 'dead'}"><div class="row"><strong>${esc(p.name)}</strong><span class="badge ${p.alive ? 'active' : 'danger'}">${p.alive ? 'В игре' : 'Исключён'}</span>${room.shield === p.id ? '<span class="badge active">Защищён</span>' : ''}</div>${Object.entries(p.cards).map(([k, v]) => `<div class="other-card"><span>${labels[k]}</span><p class="card-explanation">${esc(describeCard(k, v))}</p><strong>${esc(v)}</strong>${cardMetadata(p, k)}</div>`).join('') || '<p>Характеристики скрыты</p>'}${room.phase === 'vote' && me.alive && p.alive && !room.myVote ? button('vote', 'Голосовать за исключение', `data-target="${p.id}"`, 'vote wide') : ''}</div>`).join('');
+  const mobile = globalThis.matchMedia?.('(max-width: 900px)').matches === true;
+  const other = room.players.filter(p => p.id !== me.id).map(p => `<div class="other ${p.alive ? '' : 'dead'}"><details class="player-disclosure" data-player-panel="${p.id}" ${mobile ? '' : 'open'}><summary><span class="row"><strong>${esc(p.name)}</strong><span class="badge ${p.alive ? 'active' : 'danger'}">${p.alive ? 'В игре' : 'Исключён'}</span>${room.shield === p.id ? '<span class="badge active">Защищён</span>' : ''}</span><span class="player-card-count">Открыто ${Object.keys(p.cards).length} из ${Object.keys(labels).length}</span></summary>${Object.entries(p.cards).map(([k, v]) => `<div class="other-card"><span>${labels[k]}</span><p class="card-explanation">${esc(describeCard(k, v))}</p><strong>${esc(v)}</strong>${cardMetadata(p, k)}</div>`).join('') || '<p>Характеристики скрыты</p>'}</details>${room.phase === 'vote' && me.alive && p.alive && !room.myVote ? button('vote', 'Голосовать за исключение', `data-target="${p.id}"`, 'vote wide') : ''}</div>`).join('');
   let controls = '';
   if (room.phase === 'reveal') controls = `<p class="muted">${canReveal ? room.round === 1 && !me.revealed.includes('job') ? 'В первом раунде раскройте свою профессию.' : 'Выберите одну характеристику, которую готовы открыть участникам.' : 'Ожидайте раскрытия характеристик остальных игроков.'}</p>`;
   if (room.phase === 'discussion') controls = `<p class="muted">Обсудите открытые характеристики в чате. Ведущий может запустить голосование.</p>${host ? button('voteStart', 'Начать голосование', '', 'primary wide') : ''}`;
   if (room.phase === 'vote') controls = `<p class="muted">Проголосовали ${room.voted.length} из ${alive.length}. ${room.myVote ? 'Ваш голос принят.' : me.alive ? 'Выберите участника, которого исключить.' : 'Вы наблюдаете за партией.'}</p><div class="timer" data-timer>—</div>`;
   if (room.phase === 'result') controls = `<p class="result">${esc(room.lastResult.name)} покидает группу.</p>${host ? button('next', 'Следующий раунд', '', 'primary wide') : '<p class="muted">Ожидайте ведущего.</p>'}`;
   if (room.phase === 'finished') controls = `<p class="result">Убежище закрыто. Выжили:</p><p>${alive.map(p => esc(p.name)).join(', ')}</p>${button('leave', 'В главное меню', '', 'primary wide')}`;
-  return `<div class="roomgrid"><div class="stack"><section class="panel scenario"><div class="eyebrow">Сценарий катастрофы</div><h2 class="scenario-title">${esc(scenario.title)}</h2><div class="scenario-meta"><div><span>Срок изоляции</span><strong>${esc(scenario.duration)}</strong></div></div>${story}</section><section class="panel"><div class="row"><h2>Ваш персонаж</h2><span class="badge ${me.alive ? 'active' : 'danger'}">${me.alive ? 'В игре' : 'Наблюдатель'}</span></div><div class="cards">${cards}</div><div class="actions">${controls}</div></section>${abilityPanel(me)}<section class="panel"><h2>Общий чат</h2><div class="chatlog" id="chatlog">${room.messages.map(m => `<p><b>${esc(m.name)}</b> ${esc(m.text)}</p>`).join('') || '<p class="muted">Сообщений пока нет.</p>'}</div><form class="chatform" id="chat"><input id="message" maxlength="500" placeholder="Сообщение…" aria-label="Сообщение" ${!me.alive && room.phase !== 'finished' ? 'disabled' : ''}><button ${!me.alive && room.phase !== 'finished' ? 'disabled' : ''}>Отправить</button></form></section></div><aside class="stack">${host ? hostPanel() : ''}<section class="panel"><h2>Убежище</h2><div class="row"><span class="code">${room.capacity} мест</span><span class="badge">${alive.length} в игре</span></div><dl class="shelter-details"><dt>Площадь</dt><dd>${esc(room.shelter.area)}</dd><dt>Запасы</dt><dd>${esc(room.shelter.supplies)}</dd><dt>Оборудование</dt><dd>${esc(room.shelter.equipment)}</dd>${room.shelter.limitation ? `<dt>Ограничение</dt><dd>${esc(room.shelter.limitation)}</dd>` : ''}</dl></section><section class="panel"><h2>Другие участники</h2><div class="others">${other}</div></section><section class="panel"><h2>События</h2><div class="logs">${room.log.slice().reverse().map(l => `<p>${esc(l)}</p>`).join('')}</div></section></aside></div>`;
+  return `<div class="roomgrid game-grid" data-view="${mobileView}"><div class="stack"><section class="panel scenario" data-mobile-panel="scenario"><div class="eyebrow">Сценарий катастрофы</div><h2 class="scenario-title">${esc(scenario.title)}</h2><div class="scenario-meta"><div><span>Срок изоляции</span><strong>${esc(scenario.duration)}</strong></div></div>${story}</section><section class="panel character-panel" data-mobile-panel="character"><div class="row"><h2>Ваш персонаж</h2><span class="badge ${me.alive ? 'active' : 'danger'}">${me.alive ? 'В игре' : 'Наблюдатель'}</span></div><div class="actions phase-actions">${controls}</div><div class="cards">${cards}</div>${personalCode}</section>${abilityPanel(me)}<section class="panel chat-panel" data-mobile-panel="chat"><h2>Общий чат</h2><div class="chatlog" id="chatlog">${chatMarkup()}</div><form class="chatform" id="chat"><input id="message" maxlength="500" placeholder="Сообщение…" aria-label="Сообщение" ${!me.alive && room.phase !== 'finished' ? 'disabled' : ''}><button ${!me.alive && room.phase !== 'finished' ? 'disabled' : ''}>Отправить</button></form></section></div><aside class="stack">${host ? hostPanel() : ''}<section class="panel" data-mobile-panel="scenario"><h2>Убежище</h2><div class="row"><span class="code">${room.capacity} мест</span><span class="badge">${alive.length} в игре</span></div><dl class="shelter-details"><dt>Площадь</dt><dd>${esc(room.shelter.area)}</dd><dt>Запасы</dt><dd>${esc(room.shelter.supplies)}</dd><dt>Оборудование</dt><dd>${esc(room.shelter.equipment)}</dd>${room.shelter.limitation ? `<dt>Ограничение</dt><dd>${esc(room.shelter.limitation)}</dd>` : ''}</dl></section><section class="panel" data-mobile-panel="players"><h2>Другие участники</h2>${['vote','result','finished'].includes(room.phase) ? `<div class="mobile-vote-status">${controls}</div>` : ''}<div class="others">${other}</div></section><section class="panel" data-mobile-panel="players"><h2>События</h2><div class="logs">${room.log.slice().reverse().map(l => `<p>${esc(l)}</p>`).join('')}</div></section></aside></div>${mobileNavigation(host)}`;
 }
 
 function render() {
@@ -849,23 +892,35 @@ function render() {
   const capacity = document.querySelector('#capacity')?.value;
   const selections = [...document.querySelectorAll('[data-keep]')].map(el => [el.id, el.value]);
   const panels = [...document.querySelectorAll('[data-keep-panel][open]')].map(el => el.dataset.keepPanel);
+  const playerPanels = new Map([...document.querySelectorAll('[data-player-panel]')].map(el => [el.dataset.playerPanel, el.open]));
   const message = document.querySelector('#message')?.value;
   const focused = document.activeElement?.id === 'message';
+  const cursor = focused ? document.activeElement.selectionStart : null;
   const host = room.host === room.you;
   const me = room.players.find(p => p.id === room.you);
+  const oldView = mobileView;
+  if (room.phase !== previousPhase) {
+    if (['vote', 'result', 'finished'].includes(room.phase)) mobileView = 'players';
+    else if (room.phase === 'reveal') mobileView = previousPhase === 'lobby' ? 'scenario' : 'character';
+    previousPhase = room.phase;
+  }
+  if (!host && mobileView === 'host') mobileView = 'character';
   const personalCode = room.recoveryCode ? `<details class="recovery-box personal-recovery" data-keep-panel="personal-recovery"><summary>Личный код восстановления</summary><p class="muted">Сохрани этот код отдельно. Он позволяет вернуться под своим именем с другого браузера или устройства.</p><div class="row"><code class="recovery-code">${esc(room.recoveryCode.match(/.{1,4}/g).join('-'))}</code>${button('copyRecovery', 'Копировать')}</div></details>` : '';
-  app.innerHTML = `<div class="row"><span class="eyebrow">Комната ${room.code}${room.round ? ` / Раунд ${room.round}` : ''}</span>${room.timerEndsAt ? '<span class="timer" data-timer>—</span>' : ''}${button('leave', 'Выйти')}</div><h1 class="roomtitle">${phases[room.phase]}</h1>${personalCode}${room.phase === 'lobby' ? lobby(host, capacity) : game(host, me)}`;
+  app.innerHTML = `<div class="room-toolbar"><div class="row"><span class="eyebrow">Комната ${room.code}${room.round ? ` / Раунд ${room.round}` : ''}</span>${room.timerEndsAt ? '<span class="timer header-timer" data-timer>—</span>' : ''}${button('leave', 'Выйти')}</div><h1 class="roomtitle">${phases[room.phase]}</h1></div>${room.phase === 'lobby' ? personalCode + lobby(host, capacity) : game(host, me, personalCode)}`;
   const input = document.querySelector('#message'); if (input && message) input.value = message;
-  if (focused && input) input.focus();
+  if (focused && input && (mobileView === 'chat' || !globalThis.matchMedia?.('(max-width: 900px)').matches)) { input.focus({ preventScroll: true }); if (cursor !== null) input.setSelectionRange?.(cursor, cursor); }
   const log = document.querySelector('#chatlog'); if (log) log.scrollTop = log.scrollHeight;
   selections.forEach(([id, value]) => { const el = document.getElementById(id); if (el && [...el.options].some(option => option.value === value)) el.value = value; });
   document.querySelectorAll('[data-keep-panel]').forEach(el => { el.open = panels.includes(el.dataset.keepPanel); });
+  document.querySelectorAll('[data-player-panel]').forEach(el => { if (playerPanels.has(el.dataset.playerPanel)) el.open = playerPanels.get(el.dataset.playerPanel); });
   updateTimer();
+  if (oldView !== mobileView && globalThis.matchMedia?.('(max-width: 900px)').matches) globalThis.window?.scrollTo({ top: 0, behavior: 'auto' });
 }
 
 app.addEventListener('click', async event => {
   const target = event.target.closest('button[data-action]'); if (!target) return;
   const action = target.dataset.action;
+  if (action === 'mobileView') { selectMobileView(target.dataset.view); return; }
   if (action === 'leave') { if (room?.phase === 'lobby') await send('leaveLobby'); else leave(room?.phase !== 'finished'); return; }
   if (action === 'resume') {
     const saved = readSession('rubezh-return');

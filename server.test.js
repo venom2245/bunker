@@ -7,7 +7,9 @@ const { act } = require('./server');
 const { fields } = require('./content');
 const { scenarios, shelterFeatures } = require('./scenarios');
 const { extraScenarios } = require('./extra-scenarios');
+const { fantasticScenarios } = require('./fantastic-scenarios');
 const { professionLevels, healthSeverities, jobDetail, healthDetail, severityOptions } = require('./card-details');
+const { tiers, profileFor, scoreCard, drawTiers, generateCharacter, dealBalancedCharacters } = require('./balance');
 
 test('Контент содержит только непустые уникальные карточки и полные сценарии', () => {
   for (const values of Object.values(fields)) {
@@ -21,13 +23,99 @@ test('Контент содержит только непустые уникал
     }
   }
   assert.equal(new Set(scenarios.map(s => s.title)).size, scenarios.length);
-  assert.equal(scenarios.length, 45);
+  assert.equal(scenarios.length, 65);
   assert.equal(extraScenarios.length, 30);
-  for (const scenario of extraScenarios) {
+  assert.equal(fantasticScenarios.length, 20);
+  for (const scenario of [...extraScenarios, ...fantasticScenarios]) {
     assert.ok(scenario.reports.length > 200);
     assert.ok(['description', 'timeline', 'outside', 'reports'].reduce((total, key) => total + scenario[key].length, 0) > 1400);
   }
   assert.ok(Object.values(shelterFeatures).every(values => values.length && values.every(value => value.trim())));
+});
+
+test('Уровни удачности соблюдают границы полезных и слабых характеристик для всех катастроф', () => {
+  assert.equal(tiers.reduce((sum, tier) => sum + tier.chance, 0), 100);
+  for (const scenario of scenarios) {
+    const profile = profileFor(scenario);
+    assert.ok(profile.domains.length && profile.fears.length);
+    for (const tier of tiers) {
+      const character = generateCharacter(scenario, tier);
+      const scores = Object.values(character.scores);
+      const positive = scores.filter(score => score > 0).length;
+      const weak = scores.filter(score => score < 0).length;
+      assert.equal(Object.keys(character.cards).length, 7);
+      assert.equal(character.scores.age, 0);
+      assert.ok(positive >= tier.positive[0] && positive <= tier.positive[1], `${scenario.title} / ${tier.id} positive ${positive}`);
+      assert.ok(weak >= tier.weak[0] && weak <= tier.weak[1], `${scenario.title} / ${tier.id} weak ${weak}`);
+      assert.ok(character.details.job.years <= parseInt(character.cards.age, 10) - 16);
+      for (const [key, value] of Object.entries(character.cards)) assert.ok(fields[key].includes(value));
+    }
+  }
+});
+
+test('Оценка одной характеристики зависит от апокалипсиса и реального стажа', () => {
+  const storm = profileFor(scenarios.find(s => s.title === 'Тихая буря'));
+  const famine = profileFor(scenarios.find(s => s.title === 'Зелёная тишина'));
+  const night = profileFor(scenarios.find(s => s.title === 'Ночной охотник'));
+  const experienced = { level: 'Профессионал', years: 8 };
+  const beginner = { level: 'Дилетант', years: 1 };
+  assert.ok(scoreCard('job', 'Агроном', experienced, famine) > scoreCard('job', 'Агроном', experienced, storm));
+  assert.ok(scoreCard('job', 'Инженер-энергетик', experienced, storm) > scoreCard('job', 'Инженер-энергетик', beginner, storm));
+  assert.ok(scoreCard('fear', 'Никтофобия — темнота', null, night) < scoreCard('fear', 'Никтофобия — темнота', null, famine));
+  assert.ok(scoreCard('bag', 'Семена овощей', null, famine) > scoreCard('bag', 'Семена овощей', null, storm));
+});
+
+test('Раздача распределяет крайние уровни по комнате и строго исключает занятые профессии', () => {
+  const counts = Object.fromEntries(tiers.map(tier => [tier.id, 0]));
+  for (let game = 0; game < 1500; game++) {
+    const dealt = drawTiers(12);
+    assert.equal(dealt.length, 12);
+    assert.ok(dealt.filter(t => t.id === 'awful').length <= 1);
+    assert.ok(dealt.filter(t => t.id === 'excellent').length <= 1);
+    assert.ok(dealt.filter(t => t.id === 'average').length >= 6);
+    dealt.forEach(t => counts[t.id]++);
+  }
+  for (const tier of tiers) assert.ok(Math.abs(counts[tier.id] / 18_000 * 100 - tier.chance) < 0.8, tier.id);
+  for (const scenario of fantasticScenarios) {
+    const deal = dealBalancedCharacters(scenario, 12);
+    assert.equal(new Set(deal.map(p => p.cards.job)).size, 12);
+  }
+  const lastJob = fields.job[fields.job.length - 1];
+  const occupied = new Set(fields.job.slice(0, -1));
+  assert.equal(generateCharacter(scenarios[0], tiers.find(t => t.id === 'average'), { job: occupied }).cards.job, lastJob);
+});
+
+test('Профессии остаются уникальными при входе, раздаче, исключении, смене и обмене', () => {
+  const host = act({ action: 'create', name: 'Ведущий' });
+  const code = host.room.code;
+  const participants = [host, ...Array.from({ length: 11 }, (_, i) => act({ action: 'join', code, name: `Игрок ${i + 1}` }))];
+  const call = (p, action, extra = {}) => act({ code, token: p.token, action, ...extra }).room;
+  const professions = () => participants.map(p => { const state = call(p, 'state'); return state.players.find(x => x.id === state.you).cards.job; });
+  const unique = () => { const jobs = professions(); assert.equal(new Set(jobs).size, participants.length); return jobs; };
+  unique();
+  call(host, 'start', { capacity: 1 });
+  unique();
+  for (const p of participants) call(p, 'reveal', { key: 'job' });
+  call(host, 'voteStart');
+  const result = call(host, 'hostFinishVote');
+  assert.equal(result.phase, 'result');
+  const alive = result.players.filter(p => p.alive);
+  for (let i = 0; i < 60; i++) {
+    const target = alive[i % alive.length].id;
+    call(host, 'hostReroll', { target, key: 'job' });
+    unique();
+  }
+  const first = alive[0].id;
+  const second = alive[1].id;
+  const before = call(host, 'state');
+  const a = before.players.find(p => p.id === first).cards.job;
+  const b = before.players.find(p => p.id === second).cards.job;
+  const swapped = call(host, 'hostSwap', { target: first, other: second, key: 'job' });
+  assert.equal(swapped.players.find(p => p.id === first).cards.job, b);
+  assert.equal(swapped.players.find(p => p.id === second).cards.job, a);
+  unique();
+  call(host, 'hostLobby'); unique();
+  call(host, 'start', { capacity: 1 }); unique();
 });
 
 test('Уровни профессий, стаж и степени тяжести согласованы с карточками', () => {

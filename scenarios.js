@@ -1,5 +1,6 @@
 // Все истории, сроки и условия ниже вымышлены для игры.
 const { extraScenarios } = require('./extra-scenarios');
+const { fantasticScenarios } = require('./fantastic-scenarios');
 const scenarios = [
   {
     title: 'Великая зима', duration: '18 месяцев', threat: 'Холод, пепел, нехватка пищи',
@@ -114,4 +115,4 @@ const shelterFeatures = {
   limitations: ['Один из фильтров вентиляции нуждается в замене', 'Резервные аккумуляторы частично изношены', 'Запас медикаментов ограничен', 'Вода поступает из одного резервуара', 'В жилом отсеке мало приватных мест', 'Часть инструментов требует ремонта', 'Освещение рассчитано на экономный режим', 'Один склад нуждается в просушке', 'Резервный источник энергии работает нестабильно', 'Запас семян невелик', 'Санитарный блок рассчитан на небольшую группу', 'Запас сменных деталей ограничен']
 };
 
-module.exports = { scenarios: [...scenarios, ...extraScenarios], shelterFeatures };
+module.exports = { scenarios: [...scenarios, ...extraScenarios, ...fantasticScenarios], shelterFeatures };

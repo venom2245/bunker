@@ -6,20 +6,25 @@ const { fields } = require('./content');
 const { scenarios, shelterFeatures } = require('./scenarios');
 const { abilities } = require('./abilities');
 const { cardDetails, jobDetail, healthDetail, keepJobDetail } = require('./card-details');
+const { dealBalancedCharacters } = require('./balance');
 
 const rooms = new Map();
 const pick = (values) => values[randomInt(values.length)];
 const fail = (message, status = 400) => { throw Object.assign(new Error(message), { status }); };
 const living = (room) => room.players.filter(p => p.alive);
 const log = (room, message) => { room.log.push(message); room.log = room.log.slice(-40); };
-const randomCards = () => Object.fromEntries(Object.entries(fields).map(([key, values]) => [key, pick(values)]));
+const occupiedProfessions = players => new Set(players.map(p => p.cards.job));
+const randomCards = (occupiedJobs = new Set()) => Object.fromEntries(Object.entries(fields).map(([key, values]) => [key, pick(key === 'job' ? values.filter(value => !occupiedJobs.has(value)) : values)]));
 const dealAbilities = () => {
   const first = pick(abilities);
   return [first, pick(abilities.filter(card => card.id !== first.id))].map(card => ({ id: card.id, used: false }));
 };
-const newCharacter = () => { const cards = randomCards(); return { alive: true, cards, details: cardDetails(cards), revealed: [], abilities: dealAbilities() }; };
+const newCharacter = (balanced = null, occupiedJobs = new Set()) => {
+  const cards = balanced?.cards || randomCards(occupiedJobs);
+  return { alive: true, cards, details: balanced?.details || cardDetails(cards), initialBalance: balanced ? { tier: balanced.tier, scores: balanced.scores } : null, revealed: [], abilities: dealAbilities() };
+};
 const normalizeName = name => name.normalize('NFKC').trim().toLocaleLowerCase('ru');
-const makePlayer = (name, bot = false) => ({ id: randomUUID(), token: randomUUID(), recoveryCode: bot ? null : randomBytes(10).toString('hex').toUpperCase(), name, bot, ...newCharacter() });
+const makePlayer = (name, bot = false, players = []) => ({ id: randomUUID(), token: randomUUID(), recoveryCode: bot ? null : randomBytes(10).toString('hex').toUpperCase(), name, bot, ...newCharacter(null, occupiedProfessions(players)) });
 const fieldNames = { job: 'профессия', age: 'возраст', health: 'здоровье', fear: 'фобия', hobby: 'хобби', bag: 'багаж', fact: 'особый факт' };
 const newShelter = () => ({ area: `${randomInt(70, 181)} м²`, supplies: pick(shelterFeatures.supplies), equipment: pick(shelterFeatures.equipment), limitation: pick(shelterFeatures.limitations) });
 const otherValue = (values, current) => pick(values.filter(value => value !== current));
@@ -41,9 +46,12 @@ function changeScenario(room) {
   log(room, 'Получены новые сведения о катастрофе.');
 }
 
-function reroll(player, key) {
+function reroll(room, player, key) {
   if (!Object.hasOwn(fields, key)) fail('Неизвестная характеристика.');
-  player.cards[key] = otherValue(fields[key], player.cards[key]);
+  if (key === 'job') {
+    const occupied = occupiedProfessions(room.players);
+    player.cards.job = pick(fields.job.filter(value => !occupied.has(value)));
+  } else player.cards[key] = otherValue(fields[key], player.cards[key]);
   if (key === 'job') player.details.job = jobDetail(player.cards.age);
   if (key === 'health') player.details.health = healthDetail(player.cards.health);
   if (key === 'age') player.details.job = keepJobDetail(player.details.job, player.cards.age);
@@ -86,9 +94,9 @@ function playAbility(room, player, body) {
   const target = card.target === 'none' ? null : getPlayer(room, body.target, card.target !== 'eliminated');
   if (card.target === 'other' && target.id === player.id) fail('Выберите другого участника.');
   switch (card.action) {
-    case 'reroll': reroll(target, card.key); break;
+    case 'reroll': reroll(room, target, card.key); break;
     case 'swap': swap(player, target, card.key); break;
-    case 'all': living(room).forEach(p => reroll(p, card.key)); break;
+    case 'all': living(room).forEach(p => reroll(room, p, card.key)); break;
     case 'scenario': changeScenario(room); break;
     case 'shelter': room.shelter = newShelter(); break;
     case 'capacity': changeCapacity(room, 1); break;
@@ -158,7 +166,8 @@ function startMatch(room, capacity) {
   room.shield = null;
   room.skipped = false;
   room.log = [];
-  room.players.forEach(p => Object.assign(p, newCharacter()));
+  const deal = dealBalancedCharacters(room.scenario, room.players.length);
+  room.players.forEach((p, index) => Object.assign(p, newCharacter(deal[index])));
   log(room, 'Сигнал тревоги. Отбор начался.');
   nextRound(room);
 }
@@ -203,7 +212,7 @@ function act(body) {
     if (room.players.some(p => !p.bot && normalizeName(p.name) === normalizeName(name))) fail('Это имя уже занято в комнате. Если вы играли ранее, воспользуйтесь восстановлением подключения.');
     if (room.phase !== 'lobby') fail('Партия уже началась. Попросите ведущего вернуться в лобби, чтобы вы могли подключиться.');
     if (room.players.length >= 12) fail('В комнате уже 12 участников. Попросите ведущего освободить место.');
-    const player = makePlayer(name);
+    const player = makePlayer(name, false, room.players);
     room.players.push(player);
     log(room, `${name} присоединяется к комнате.`);
     return { token: player.token, room: view(room, player) };
@@ -217,7 +226,7 @@ function act(body) {
     case 'addBot': {
       host(); if (room.phase !== 'lobby' || room.players.length >= 12) fail('Добавить участника нельзя.');
       let number = 1; while (room.players.some(p => p.name === `Бот ${number}`)) number++;
-      room.players.push(makePlayer(`Бот ${number}`, true)); break;
+      room.players.push(makePlayer(`Бот ${number}`, true, room.players)); break;
     }
     case 'removeLobbyPlayer': {
       host(); if (room.phase !== 'lobby') fail('Освободить место можно только в лобби.');
@@ -259,7 +268,7 @@ function act(body) {
     case 'hostShelter': manage(); room.shelter = newShelter(); log(room, 'Ведущий обновил данные убежища.'); break;
     case 'hostCapacity': manage(); if (![1, -1].includes(body.delta)) fail('Недопустимое изменение мест.'); changeCapacity(room, body.delta); break;
     case 'hostReroll': {
-      manage(); const target = getPlayer(room, body.target); reroll(target, body.key); log(room, `Ведущий изменил характеристику (${fieldNames[body.key]}) игрока ${target.name}.`); break;
+      manage(); const target = getPlayer(room, body.target); reroll(room, target, body.key); log(room, `Ведущий изменил характеристику (${fieldNames[body.key]}) игрока ${target.name}.`); break;
     }
     case 'hostJobLevel': {
       manage(); const target = getPlayer(room, body.target); const detail = jobDetail(target.cards.age, body.level);
@@ -300,7 +309,8 @@ function act(body) {
     case 'hostLobby':
       host(); if (room.phase === 'lobby') break;
       Object.assign(room, { phase: 'lobby', round: 0, capacity: 0, scenario: null, shelter: null, votes: {}, revealedThisRound: [], lastResult: null, timerEndsAt: null, shield: null, skipped: false });
-      room.players.forEach(p => Object.assign(p, newCharacter()));
+      const occupied = new Set();
+      room.players.forEach(p => { Object.assign(p, newCharacter(null, occupied)); occupied.add(p.cards.job); });
       log(room, 'Ведущий вернулся в лобби. Можно подключать новых участников.'); break;
     case 'hostClose':
       host(); rooms.delete(room.code); return { closed: true };
